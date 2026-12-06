@@ -1,0 +1,104 @@
+# Precios de combustible de Portugal (DGEG) para la app FuelPrice -- repositorio FuelPrice-datos.
+#
+# - 3 veces al día, dentro de las ventanas en que responde la API de la DGEG (hora de Portugal):
+#   03:00-04:00, 13:00-14:00 y 20:00-21:00. Tres intentos por ventana (:05, :25, :45) por si GitHub
+#   retrasa o se salta alguno; si uno ya publicó, los siguientes no hacen nada.
+# - Publica en GitHub Pages solo portugal/postos.json (más un index.html mínimo). No hace commits
+#   con los datos: el repositorio no crece con cada actualización.
+# - Si la DGEG falla, NO se despliega nada: sigue publicado el archivo anterior.
+# - La contraseña nunca se imprime (ver scripts/dgeg-portugal.mjs).
+# - El día 1 de cada mes hace un commit mínimo (.github/mantenimiento.txt) para que GitHub no
+#   desactive la tarea programada por inactividad (60 días en repositorios públicos).
+
+name: Precios Portugal (DGEG)
+
+on:
+  schedule:
+    - cron: "5,25,45 3,13,20 * * *"
+      timezone: "Europe/Lisbon"
+    - cron: "17 11 1 * *"
+      timezone: "Europe/Lisbon"
+  workflow_dispatch:
+    inputs:
+      forzar:
+        description: "Probar ahora sin mirar la ventana horaria (fuera de ventana la DGEG responderá 404)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  preparar:
+    if: github.event.schedule != '17 11 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      publicar: ${{ steps.dgeg.outputs.publicar }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Descargar y limpiar los precios de la DGEG
+        id: dgeg
+        env:
+          DGEG_USERNAME: ${{ secrets.DGEG_USERNAME }}
+          DGEG_PASSWORD: ${{ secrets.DGEG_PASSWORD }}
+          # URL de github.io a propósito: si el dominio propio redirige, fetch sigue la redirección.
+          DATA_URL: https://cristianredondoruz.github.io/FuelPrice-datos/portugal/postos.json
+          FORZAR: ${{ inputs.forzar }}
+        run: node scripts/dgeg-portugal.mjs _site/portugal
+
+      - name: Página mínima para GitHub Pages
+        if: steps.dgeg.outputs.publicar == 'true'
+        run: |
+          cat > _site/index.html <<'EOF'
+          <!doctype html>
+          <html lang="es"><head><meta charset="utf-8"><title>FuelPrice - datos</title></head>
+          <body><p>Datos de precios de combustible de Portugal para la app FuelPrice.
+          Fuente: DGEG - Direção-Geral de Energia e Geologia (precoscombustiveis.dgeg.gov.pt).</p>
+          <p><a href="portugal/postos.json">portugal/postos.json</a></p></body></html>
+          EOF
+
+      - name: Empaquetar para GitHub Pages
+        if: steps.dgeg.outputs.publicar == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  desplegar:
+    needs: preparar
+    if: needs.preparar.outputs.publicar == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.desplegar.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - id: desplegar
+        uses: actions/deploy-pages@v5
+
+  mantener-activa:
+    if: github.event.schedule == '17 11 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Commit mínimo de mantenimiento
+        run: |
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/mantenimiento.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/mantenimiento.txt
+          git commit -m "Mantenimiento mensual de la tarea de precios de Portugal"
+          git push
